@@ -9,13 +9,14 @@ import numpy as np
 from PIL import Image
 
 
-def process_jpg(
+def process_image(
     input_path: Path,
     output_path: Path,
     denoise_level: int = 6,
     blur_sigma: float = 0.35,
     sharpen: bool = False,
     jpeg_quality: int = 90,
+    output_format: str = "JPEG",
 ) -> None:
     img_bgr = cv2.imread(str(input_path), cv2.IMREAD_COLOR)
     if img_bgr is None:
@@ -46,23 +47,55 @@ def process_jpg(
         blurred = cv2.GaussianBlur(img_bgr, (0, 0), sigmaX=1.0)
         img_bgr = cv2.addWeighted(img_bgr, 1.5, blurred, -0.5, 0)
 
-    # Save via Pillow for explicit JPEG quality
     img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
     pil_img = Image.fromarray(img_rgb)
 
+    fmt = output_format.upper()
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    pil_img.save(
-        output_path,
-        format="JPEG",
-        quality=int(np.clip(jpeg_quality, 1, 100)),
-        optimize=True,
+
+    if fmt in {"TIF", "TIFF"}:
+        if pil_img.mode not in {"RGB", "RGBA", "L"}:
+            pil_img = pil_img.convert("RGB")
+        pil_img.save(
+            output_path.with_suffix(".tif"),
+            format="TIFF",
+            compression="raw",
+        )
+    else:
+        if pil_img.mode not in {"RGB", "L"}:
+            pil_img = pil_img.convert("RGB")
+        pil_img.save(
+            output_path.with_suffix(".jpg"),
+            format="JPEG",
+            quality=int(np.clip(jpeg_quality, 1, 100)),
+            subsampling=0,
+            optimize=True,
+        )
+
+
+def process_jpg(
+    input_path: Path,
+    output_path: Path,
+    denoise_level: int = 6,
+    blur_sigma: float = 0.35,
+    sharpen: bool = False,
+    jpeg_quality: int = 90,
+) -> None:
+    process_image(
+        input_path=input_path,
+        output_path=output_path,
+        denoise_level=denoise_level,
+        blur_sigma=blur_sigma,
+        sharpen=sharpen,
+        jpeg_quality=jpeg_quality,
+        output_format="JPEG",
     )
 
 
 class BatchJpgGui:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("JPG Batch Processor")
+        self.root.title("JPG / TIF Batch Processor")
         self.root.resizable(False, False)
 
         self.input_var = tk.StringVar(value="./bemenet")
@@ -70,6 +103,7 @@ class BatchJpgGui:
         self.denoise_var = tk.IntVar(value=6)
         self.blur_var = tk.DoubleVar(value=0.35)
         self.sharpen_var = tk.BooleanVar(value=False)
+        self.format_var = tk.StringVar(value="TIF")
         self.quality_var = tk.IntVar(value=90)
         self.status_var = tk.StringVar(value="Ready")
 
@@ -77,6 +111,7 @@ class BatchJpgGui:
         self._running = False
 
         self._build_ui()
+        self._on_format_change()
 
     def _build_ui(self) -> None:
         pad = {"padx": 10, "pady": 6}
@@ -121,10 +156,22 @@ class BatchJpgGui:
             row=4, column=1, columnspan=2, sticky="w", **pad
         )
 
-        # JPEG quality slider (1 - 100)
-        self._add_slider_row(
+        # Output format selector
+        ttk.Label(main, text="Output format:").grid(row=5, column=0, sticky="w", **pad)
+        fmt_combo = ttk.Combobox(
             main,
-            row=5,
+            textvariable=self.format_var,
+            values=["TIF", "JPEG"],
+            state="readonly",
+            width=12,
+        )
+        fmt_combo.grid(row=5, column=1, sticky="w", **pad)
+        fmt_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_format_change())
+
+        # JPEG quality slider (1 - 100)
+        self.quality_label, self.quality_scale, self.quality_value_lbl = self._add_slider_row(
+            main,
+            row=6,
             label="JPEG quality (1-100):",
             variable=self.quality_var,
             from_=1,
@@ -134,16 +181,16 @@ class BatchJpgGui:
 
         # Progress bar
         self.progress = ttk.Progressbar(main, mode="determinate", length=430)
-        self.progress.grid(row=6, column=0, columnspan=3, padx=10, pady=(10, 4))
+        self.progress.grid(row=7, column=0, columnspan=3, padx=10, pady=(10, 4))
 
         # Status label
         ttk.Label(main, textvariable=self.status_var).grid(
-            row=7, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 8)
+            row=8, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 8)
         )
 
         # Action buttons
         btn_frame = ttk.Frame(main)
-        btn_frame.grid(row=8, column=0, columnspan=3, sticky="e", padx=10, pady=(4, 0))
+        btn_frame.grid(row=9, column=0, columnspan=3, sticky="e", padx=10, pady=(4, 0))
         self.cancel_btn = ttk.Button(
             btn_frame, text="Cancel", command=self._cancel, state="disabled"
         )
@@ -160,8 +207,9 @@ class BatchJpgGui:
         from_: float,
         to: float,
         is_int: bool,
-    ) -> None:
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=10, pady=6)
+    ) -> tuple[ttk.Label, ttk.Scale, ttk.Label]:
+        lbl = ttk.Label(parent, text=label)
+        lbl.grid(row=row, column=0, sticky="w", padx=10, pady=6)
 
         value_lbl = ttk.Label(parent, width=7, anchor="e")
         value_lbl.grid(row=row, column=2, sticky="e", padx=10, pady=6)
@@ -188,6 +236,14 @@ class BatchJpgGui:
         )
         scale.grid(row=row, column=1, sticky="ew", padx=10, pady=6)
         sync_label(str(variable.get()))
+        return lbl, scale, value_lbl
+
+    def _on_format_change(self) -> None:
+        is_tif = self.format_var.get().upper() in {"TIF", "TIFF"}
+        state = "disabled" if is_tif else "normal"
+        self.quality_scale.config(state=state)
+        self.quality_label.config(foreground="#777777" if is_tif else "")
+        self.quality_value_lbl.config(text="N/A" if is_tif else f"{int(self.quality_var.get())}")
 
     def _pick_input(self) -> None:
         folder = filedialog.askdirectory(initialdir=self.input_var.get() or ".")
@@ -214,11 +270,13 @@ class BatchJpgGui:
             messagebox.showinfo("No Files", "No .jpg or .jpeg files found in the input folder.")
             return
 
+        out_fmt = self.format_var.get().upper()
         params = {
             "denoise_level": int(self.denoise_var.get()),
             "blur_sigma": float(self.blur_var.get()),
             "sharpen": bool(self.sharpen_var.get()),
             "jpeg_quality": int(self.quality_var.get()),
+            "output_format": out_fmt,
         }
 
         self._cancel_event.clear()
@@ -247,13 +305,14 @@ class BatchJpgGui:
     ) -> None:
         completed = 0
         errors: list[str] = []
+        suffix = ".tif" if params.get("output_format", "JPEG").upper() in {"TIF", "TIFF"} else ".jpg"
 
         def run_one(file_path: Path) -> None:
             if self._cancel_event.is_set():
                 return
             rel = file_path.relative_to(src)
-            out_file = dst / rel.with_suffix(".jpg")
-            process_jpg(
+            out_file = dst / rel.with_suffix(suffix)
+            process_image(
                 input_path=file_path,
                 output_path=out_file,
                 **params,
@@ -289,7 +348,7 @@ class BatchJpgGui:
             messagebox.showwarning("Completed with Errors", "\n".join(errors[:10]))
         else:
             self.status_var.set(f"Done: {total} file(s) processed.")
-            messagebox.showinfo("Complete", f"Processed {total} JPEG file(s).")
+            messagebox.showinfo("Complete", f"Processed {total} file(s).")
 
 
 def main() -> None:
@@ -300,5 +359,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
-
